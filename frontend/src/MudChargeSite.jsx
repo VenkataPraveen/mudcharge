@@ -13,17 +13,16 @@ import { useEffect, useState } from "react";
 const SITE = {
   name: "MudCharge",
   place: "Yelamanchili · NH-16",
-  phone: "[+91 00000 00000]",
-  email: "[hello@mudcharge.in]",
-  address: "[Survey no. / landmark], NH-16, Yelamanchili, Anakapalli district, Andhra Pradesh [PIN]",
+  phone: "+91 99864 32345",
+  email: "venkatapraveen248@gmail.com",
+  address: "Yelamanchili, Anakapalli district, Andhra Pradesh 531055",
   mapsUrl: "https://www.google.com/maps/search/?api=1&query=Yelamanchili+NH16", // replace with the exact pin
-  hours: "[Open 24 hours]",
-  hoursShort: "[24 h]", // short form for the highlights row
+  hours: "Open 24 hours",
+  hoursShort: "24 h", // short form for the highlights row
   locationLine: "500 m off NH-16 · 2 km from Yelamanchili town centre",
   distances: [
     { from: "NH-16", value: "500 m" },
     { from: "Yelamanchili town centre", value: "2 km" },
-    { from: "Visakhapatnam", value: "[00 km]" },
   ],
   // Pictures live in frontend/public/images. They are concept images: replace with real photos once built.
   images: {
@@ -49,7 +48,9 @@ const SITE = {
   // Shown only when the backend can't be reached. Keep in step with the CSMS Pricing screen.
   fallbackTariff: { energy: 16.95, gstPct: 18, idle: 5, idleGraceMin: 15 },
   consoleHref: "#/console",
-  apiBase: "http://localhost:9000/api", // the CSMS backend; on the server this becomes https://<your-domain>/api
+  // The CSMS backend. A public build has none until VITE_API_BASE is set (e.g. https://api.mudcharge.com/api),
+  // and then the live bay card is hidden.
+  apiBase: import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://localhost:9000/api" : ""),
 };
 
 const MUD_ZONES = [
@@ -79,6 +80,7 @@ function useLiveSite() {
   const [state, setState] = useState({ status: "loading", tariff: null, bays: null });
 
   useEffect(() => {
+    if (!SITE.apiBase) return;
     let stop = false;
     const load = async () => {
       try {
@@ -219,7 +221,7 @@ export default function MudChargeSite() {
           <Logo />
           <nav className={"nav-links" + (menu ? " open" : "")} aria-label="Main">
             {nav.map(([h, l]) => <a key={h} href={h} onClick={() => setMenu(false)}>{l}</a>)}
-            <a className="btn btn-primary btn-sm" href={SITE.consoleHref}>Operator console</a>
+            {import.meta.env.DEV && <a className="btn btn-primary btn-sm" href={SITE.consoleHref}>Operator console</a>}
           </nav>
           <button className="nav-burger" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
             <span /><span />
@@ -245,7 +247,7 @@ export default function MudChargeSite() {
               <img src={SITE.images.entrance} alt="Concept view of the entrance: two EV chargers, the mud park gate and a small Shiva temple" />
               <figcaption>Artist’s impression</figcaption>
             </figure>
-            <LivePanel live={live} />
+            {SITE.apiBase && <LivePanel live={live} />}
           </div>
         </section>
 
@@ -437,7 +439,7 @@ export default function MudChargeSite() {
             <div className="foot-links">
               {nav.map(([h, l]) => <a key={h} href={h}>{l}</a>)}
               <a href={`mailto:${SITE.email.replace(/^\[|\]$/g, "")}`}>Contact</a>
-              <a href={SITE.consoleHref}>Operator console</a>
+              {import.meta.env.DEV && <a href={SITE.consoleHref}>Operator console</a>}
             </div>
           </div>
           <p className="foot-copy">© {new Date().getFullYear()} MudCharge · {SITE.place}</p>

@@ -1,7 +1,9 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import MudChargeSite from "./MudChargeSite.jsx";
-import CsmsConsole from "./csms-console.jsx";
+
+// The console is only part of the local (npm run dev) version. Public builds leave it out entirely.
+const CsmsConsole = import.meta.env.DEV ? lazy(() => import("./csms-console.jsx")) : null;
 
 // "/"            → public website
 // "/#/console"   → operator console
@@ -15,7 +17,7 @@ function Root() {
   }, []);
   // Jump to the top only when switching between site and console, not for in-page links like #pricing.
   useEffect(() => { window.scrollTo(0, 0); }, [onConsole]);
-  return onConsole ? <CsmsConsole /> : <MudChargeSite />;
+  return onConsole && CsmsConsole ? <Suspense fallback={null}><CsmsConsole /></Suspense> : <MudChargeSite />;
 }
 
 createRoot(document.getElementById("root")).render(
