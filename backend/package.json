@@ -1,0 +1,15 @@
+{
+  "name": "csms-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal OCPP 1.6J charge station management backend for the Yelamanchili site",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "sim": "node simulate-chargers.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
