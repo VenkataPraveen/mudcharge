@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { LoginScreen, AuditView, SettingsView, useAuth } from "./console-admin.jsx";
 
 /* ═══════════════════════════════════════════════════════════════════════════
    CSMS OPERATOR CONSOLE — Yelamanchili NH-16 site
@@ -11,7 +12,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
      WebSocket/REST client with the same return shape and the UI is done.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-const BACKEND = {
+export const BACKEND = {
   mode: "live",                          // "live" = talk to csms-backend · "mock" = built-in fake data
   wsUrl: "ws://localhost:9000/ops",      // operator socket (not the charger socket)
   restBase: "http://localhost:9000/api",
@@ -28,7 +29,7 @@ const DEFAULT_TARIFF = {
   idle: 5.0,           // ₹ per minute once charging has finished and the grace period is over
   idleGraceMin: 15,
   gstPct: 18,
-  peak: { fromHr: 18, toHr: 22, energy: 16.95 }, // same as standard at launch; raise once evenings are busy
+  slots: [{ fromHr: 18, toHr: 22, energy: 16.95 }], // same as standard at launch; raise once evenings are busy
 };
 
 const SIM_SPEED = 60;  // 1 real second = 1 simulated minute
@@ -75,7 +76,8 @@ function taper(soc) {
 
 function rateAt(tariff, date) {
   const h = date.getHours();
-  return h >= tariff.peak.fromHr && h < tariff.peak.toHr ? tariff.peak.energy : tariff.energy;
+  const slot = tariff.slots.find((s) => (s.fromHr < s.toHr ? h >= s.fromHr && h < s.toHr : h >= s.fromHr || h < s.toHr));
+  return slot ? slot.energy : tariff.energy;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -144,7 +146,7 @@ function seedHistory(simNow, tariff) {
    Receives snapshots + OCPP frames over a WebSocket, sends commands over HTTP.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-function useLiveCsms() {
+function useLiveCsms(token, onSignedOut) {
   const [state, setState] = useState({ cps: [], txs: [], tariff: DEFAULT_TARIFF, idTags: [] });
   const [log, setLog] = useState([]);
   const [connected, setConnected] = useState(false);
@@ -163,9 +165,10 @@ function useLiveCsms() {
     let retry;
     let closed = false;
     const connect = () => {
-      ws = new WebSocket(BACKEND.wsUrl);
+      ws = new WebSocket(BACKEND.wsUrl, ["mc-auth", token]);
       ws.onopen = () => setConnected(true);
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
+        if (ev.code === 4001) return onSignedOut();
         setConnected(false);
         if (!closed) retry = setTimeout(connect, 2000);
       };
@@ -195,7 +198,7 @@ function useLiveCsms() {
     try {
       const res = await fetch(`${BACKEND.restBase}/cp/${encodeURIComponent(cpId)}/command`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action, payload }),
       });
       if (!res.ok) noteError(cpId, action, (await res.json()).error || `HTTP ${res.status}`);
@@ -204,17 +207,8 @@ function useLiveCsms() {
     }
   }, []);
 
-  const setTariff = useCallback((t) => {
-    setState((s) => ({ ...s, tariff: t }));
-    fetch(`${BACKEND.restBase}/tariff`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(t),
-    }).catch(() => {});
-  }, []);
-
   return {
-    cps: state.cps, txs: state.txs, log, tariff: state.tariff, setTariff,
+    cps: state.cps, txs: state.txs, log, tariff: state.tariff,
     idTags: state.idTags, setIdTags: () => {}, simNow: now, running, setRunning, send, connected,
   };
 }
@@ -485,7 +479,7 @@ function Eyebrow({ children, style }) {
   return <div className="eyebrow" style={style}>{children}</div>;
 }
 
-function Panel({ title, meta, right, children, flush }) {
+export function Panel({ title, meta, right, children, flush }) {
   return (
     <section className="panel">
       {(title || right) && (
@@ -502,7 +496,7 @@ function Panel({ title, meta, right, children, flush }) {
   );
 }
 
-function Btn({ children, onClick, tone = "plain", disabled, small }) {
+export function Btn({ children, onClick, tone = "plain", disabled, small }) {
   return (
     <button className={`btn btn-${tone}${small ? " btn-sm" : ""}`} onClick={onClick} disabled={disabled}>
       {children}
@@ -522,7 +516,7 @@ function Metric({ label, value, unit, wide }) {
   );
 }
 
-function Empty({ children }) {
+export function Empty({ children }) {
   return <div className="empty">{children}</div>;
 }
 
@@ -775,65 +769,13 @@ function SessionsView({ txs }) {
   );
 }
 
-function Field({ label, hint, children }) {
+export function Field({ label, hint, children }) {
   return (
     <label className="field">
       <span className="field-l">{label}</span>
       {children}
       {hint && <span className="field-h">{hint}</span>}
     </label>
-  );
-}
-
-function TariffView({ tariff, setTariff }) {
-  const set = (k, v) => setTariff({ ...tariff, [k]: v });
-  const setPeak = (k, v) => setTariff({ ...tariff, peak: { ...tariff.peak, [k]: v } });
-  return (
-    <>
-      <Panel title="Pricing" meta="Applies to both charge points">
-        <div className="fields">
-          <Field label="Energy rate" hint={`Before GST · driver pays ₹${(tariff.energy * (1 + tariff.gstPct / 100)).toFixed(2)}/kWh`}>
-            <div className="inp-w"><span className="inp-p">₹</span>
-              <input className="inp" type="number" step="0.5" value={tariff.energy} onChange={(e) => set("energy", +e.target.value)} />
-              <span className="inp-s">/ kWh</span></div>
-          </Field>
-          <Field label="Peak rate" hint={`${pad(tariff.peak.fromHr)}:00–${pad(tariff.peak.toHr)}:00 · driver pays ₹${(tariff.peak.energy * (1 + tariff.gstPct / 100)).toFixed(2)}/kWh`}>
-            <div className="inp-w"><span className="inp-p">₹</span>
-              <input className="inp" type="number" step="0.5" value={tariff.peak.energy} onChange={(e) => setPeak("energy", +e.target.value)} />
-              <span className="inp-s">/ kWh</span></div>
-          </Field>
-          <Field label="Peak window starts">
-            <div className="inp-w"><input className="inp" type="number" min="0" max="23" value={tariff.peak.fromHr} onChange={(e) => setPeak("fromHr", +e.target.value)} /><span className="inp-s">:00</span></div>
-          </Field>
-          <Field label="Peak window ends">
-            <div className="inp-w"><input className="inp" type="number" min="0" max="23" value={tariff.peak.toHr} onChange={(e) => setPeak("toHr", +e.target.value)} /><span className="inp-s">:00</span></div>
-          </Field>
-          <Field label="Idle fee" hint="Starts after the grace period once charging completes">
-            <div className="inp-w"><span className="inp-p">₹</span>
-              <input className="inp" type="number" step="0.5" value={tariff.idle} onChange={(e) => set("idle", +e.target.value)} />
-              <span className="inp-s">/ min</span></div>
-          </Field>
-          <Field label="Idle grace period">
-            <div className="inp-w"><input className="inp" type="number" value={tariff.idleGraceMin} onChange={(e) => set("idleGraceMin", +e.target.value)} /><span className="inp-s">min</span></div>
-          </Field>
-          <Field label="GST" hint="Added on top of the energy amount at checkout">
-            <div className="inp-w"><input className="inp" type="number" value={tariff.gstPct} onChange={(e) => set("gstPct", +e.target.value)} /><span className="inp-s">%</span></div>
-          </Field>
-        </div>
-      </Panel>
-
-      <Panel title="What a driver pays" meta="Worked example at the current rates">
-        <div className="example">
-          {[
-            ["30 kWh at the standard rate", 30 * tariff.energy],
-            ["30 kWh in the peak window", 30 * tariff.peak.energy],
-            ["20 min idle past the grace period", 20 * tariff.idle],
-          ].map(([l, v]) => (
-            <div key={l} className="ex-row"><span>{l}</span><span className="mono strong">{rupees(v)} <span className="dim">+ GST {rupees(v * tariff.gstPct / 100)}</span></span></div>
-          ))}
-        </div>
-      </Panel>
-    </>
   );
 }
 
@@ -917,13 +859,23 @@ const NAV = [
   ["site", "Site"],
   ["points", "Charge points"],
   ["sessions", "Sessions"],
-  ["tariff", "Pricing"],
   ["access", "Access"],
+  ["audit", "Audit log"],
   ["wire", "OCPP wire log"],
+  ["settings", "Settings"],
 ];
 
 export default function CsmsConsole() {
-  const csms = useCsms();
+  const session = useAuth();
+  if (BACKEND.mode === "live" && !session.user) {
+    return <div className="app"><style>{CSS}</style><LoginScreen session={session} /></div>;
+  }
+  return <Console session={session} />;
+}
+
+function Console({ session }) {
+  const csms = useCsms(session.token, session.clear);
+  const role = session.user?.role || "admin";
   const [view, setView] = useState("site");
   const faults = csms.cps.flatMap((c) => c.connectors).filter((c) => c.status === "Faulted").length;
 
@@ -952,12 +904,14 @@ export default function CsmsConsole() {
           </span>
           <Btn small onClick={() => csms.setRunning(!csms.running)}>{csms.running ? "Pause feed" : "Resume feed"}</Btn>
           <a className="btn btn-sm" href="#/" style={{ textDecoration: "none" }}>Website</a>
+          {session.user && <span className="conn-pill">{session.user.username} · {role}</span>}
+          {session.user && <Btn small onClick={session.logout}>Sign out</Btn>}
         </div>
       </header>
 
       <div className="body">
         <nav className="nav" aria-label="Sections">
-          {NAV.map(([k, l]) => (
+          {NAV.filter(([k]) => k !== "audit" || role !== "viewer").map(([k, l]) => (
             <button key={k} className={"nav-b" + (view === k ? " nav-on" : "")} onClick={() => setView(k)}>
               {l}
             </button>
@@ -968,10 +922,12 @@ export default function CsmsConsole() {
         </nav>
 
         <main className="main">
+          {session.user?.defaultPassword && <div className="warnbar">You are using the default password. Change it under Settings before this goes live.</div>}
           {view === "site" && <SiteView {...csms} />}
           {view === "points" && <PointsView cps={csms.cps} send={csms.send} />}
           {view === "sessions" && <SessionsView txs={csms.txs} />}
-          {view === "tariff" && <TariffView tariff={csms.tariff} setTariff={csms.setTariff} />}
+          {view === "audit" && <AuditView session={session} machines={csms.cps.map((c) => c.id)} />}
+          {view === "settings" && <SettingsView session={session} tariff={csms.tariff} />}
           {view === "access" && <AccessView idTags={csms.idTags} />}
           {view === "wire" && <WireView log={csms.log} />}
         </main>
@@ -1128,6 +1084,13 @@ const CSS = `
 .example{display:grid; gap:1px; background:var(--rule-2);}
 .ex-row{display:flex; justify-content:space-between; gap:12px; background:var(--face); padding:9px 2px; font-size:13.5px;}
 .cfg{display:grid; gap:15px;}
+
+/* login, settings */
+.login{max-width:340px; margin:0 auto; padding:12vh 16px; display:grid; gap:14px;}
+.err{color:var(--lamp-red); font-size:13px;} .ok{color:var(--lamp-green); font-size:13px;}
+.warnbar{background:#FFF1CC; border:1px solid var(--lamp-amber); padding:9px 13px; font-size:13.5px;}
+.scroll{overflow-x:auto; max-height:600px;}
+.sel{font-family:var(--mono); font-size:13px; border:1px solid var(--ink-2); background:#fff; padding:5px 8px; width:100%;}
 
 /* wire log */
 .wire{max-height:560px; overflow-y:auto;}

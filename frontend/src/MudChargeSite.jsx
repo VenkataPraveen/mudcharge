@@ -82,13 +82,13 @@ function useLiveSite() {
     let stop = false;
     const load = async () => {
       try {
-        const res = await fetch(`${SITE.apiBase}/state`, { cache: "no-store" });
+        const res = await fetch(`${SITE.apiBase}/public`, { cache: "no-store" });
         if (!res.ok) throw new Error(String(res.status));
         const s = await res.json();
         const bays = s.cps
           .filter((cp) => cp.connected !== false)
           .flatMap((cp) => cp.connectors.map((c) => c.status));
-        if (!stop) setState({ status: "live", tariff: s.tariff, bays });
+        if (!stop) setState({ status: "live", tariff: { ...s.tariff, energy: s.currentRate }, bays });
       } catch {
         if (!stop) setState((p) => ({ ...p, status: "offline" }));
       }

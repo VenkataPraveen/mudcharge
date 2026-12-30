@@ -18,12 +18,14 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import * as auth from "./auth.js";
+import { createLogs, RETENTION_MONTHS } from "./audit.js";
 
 const PORT = Number(process.env.PORT || 9000);
 const SITE_TZ = process.env.SITE_TZ || "Asia/Kolkata"; // peak hours and "today" use site time
 const HEARTBEAT_S = 300;
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(DIR, "data");
+const DATA_DIR = process.env.DATA_DIR || path.join(DIR, "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 
 // Charge points you expect. Any other ID can still connect but shows as "Unregistered".
@@ -40,7 +42,7 @@ const CS_ACTIONS = new Set([
 ]);
 
 const DEFAULT_DB = {
-  tariff: { energy: 16.95, idle: 5, idleGraceMin: 15, gstPct: 18, peak: { fromHr: 18, toHr: 22, energy: 16.95 } },
+  tariff: { energy: 16.95, idle: 5, idleGraceMin: 15, gstPct: 18, slots: [{ fromHr: 18, toHr: 22, energy: 16.95 }] },
   idTags: [
     { tag: "04A1F2C9", holder: "Praveen (owner)", status: "Accepted", expiry: "—" },
     { tag: "04B77E31", holder: "Site staff · Ramu", status: "Accepted", expiry: "2027-03-31" },
@@ -48,6 +50,7 @@ const DEFAULT_DB = {
     { tag: "04D5A188", holder: "Fleet · Krishna Travels", status: "Accepted", expiry: "2026-12-31" },
     { tag: "04E23B70", holder: "Blocked · chargeback", status: "Blocked", expiry: "—" },
   ],
+  users: [],
   cps: {},
   txs: [],
   nextTxId: 1001,
@@ -65,6 +68,10 @@ function loadDb() {
 
 const db = loadDb();
 for (const cp of Object.values(db.cps)) cp.connected = false; // nobody is connected at startup
+if (db.tariff.peak) { // older data had a single peak window
+  const { peak, ...rest } = db.tariff;
+  db.tariff = { ...rest, slots: [peak] };
+}
 
 let saveTimer = null;
 function writeDb() {
@@ -86,10 +93,19 @@ const dayFmt = new Intl.DateTimeFormat("en-CA", { timeZone: SITE_TZ }); // YYYY-
 const siteHour = (d) => Number(hourFmt.format(d));
 const siteDay = (d) => dayFmt.format(d);
 
+const inSlot = (h, s) => (s.fromHr < s.toHr ? h >= s.fromHr && h < s.toHr : h >= s.fromHr || h < s.toHr); // may cross midnight
 function rateAt(d) {
-  const t = db.tariff;
   const h = siteHour(d);
-  return h >= t.peak.fromHr && h < t.peak.toHr ? t.peak.energy : t.energy;
+  return db.tariff.slots.find((x) => inSlot(h, x))?.energy ?? db.tariff.energy;
+}
+
+const logs = createLogs(path.join(DATA_DIR, "logs"), siteDay);
+const audit = (type, action, fields = {}) => logs.write("audit", { type, action, ...fields });
+
+if (!db.users.length) {
+  db.users.push(auth.makeUser("admin", "admin", "admin", true));
+  writeDb();
+  audit("system", "DefaultAdminCreated", { user: "admin" });
 }
 
 function getCp(id) {
@@ -230,6 +246,7 @@ function snapshot() {
     cps: Object.values(db.cps).sort((a, b) => a.id.localeCompare(b.id)),
     txs: db.txs.filter((t) => t.live || siteDay(new Date(t.startedAt)) === today).slice(0, 500).map(txView),
     tariff: db.tariff,
+    currentRate: rateAt(new Date()),
     idTags: db.idTags,
     serverTime: nowIso(),
   };
@@ -240,7 +257,10 @@ const log = []; // most recent OCPP frames, newest first
 
 function opsSend(msg) {
   const s = JSON.stringify(msg);
-  for (const ws of ops) if (ws.readyState === 1) ws.send(s);
+  for (const ws of ops) {
+    if (!auth.sessionUser(ws.token, db.users)) ws.close(4001, "Signed out");
+    else if (ws.readyState === 1) ws.send(s);
+  }
 }
 
 let broadcastTimer = null;
@@ -252,6 +272,10 @@ function changed() {
 setInterval(() => ops.size && opsSend({ type: "snapshot", state: snapshot() }), 15000); // keeps durations ticking
 
 function record(frame) {
+  // Don't write charger passwords into the logs.
+  if (frame.payload?.key === "AuthorizationKey") frame = { ...frame, payload: { ...frame.payload, value: "***" } };
+  const { cpId, ...rest } = frame;
+  logs.write("ocpp", { machineId: cpId, ...rest });
   const f = { key: uid(), ts: nowIso(), ...frame };
   log.unshift(f);
   if (log.length > 400) log.length = 400;
@@ -273,9 +297,16 @@ function onOcppMessage(cpId, ws, data) {
   if (type === 2) {
     const action = msg[2];
     const payload = msg[3] || {};
-    record({ dir: "in", cpId, type: 2, msgId, action, payload });
+    record({ dir: "in", cpId, type: 2, msgId, action, payload, ip: ws.ip });
     let res;
-    try { res = handleCall(cp, action, payload); } catch (e) { console.error(e); res = undefined; }
+    try { res = handleCall(cp, action, payload); } catch (e) {
+      console.error(e);
+      res = undefined;
+      audit("system", "Error", { machineId: cpId, ip: ws.ip, outcome: "error", details: { action, message: e.message, stack: e.stack } });
+    }
+    if (!["Heartbeat", "MeterValues"].includes(action)) { // those are in the detailed OCPP log
+      audit("charger", action, { machineId: cpId, ip: ws.ip, outcome: res?.idTagInfo?.status || res?.status || (res ? "ok" : "error"), details: payload });
+    }
     if (res == null) {
       const [code, desc] = res === null ? ["NotImplemented", `${action} is not supported`] : ["InternalError", "Server error"];
       ws.send(JSON.stringify([4, msgId, code, desc, {}]));
@@ -329,6 +360,8 @@ ocppWss.on("connection", (ws, req, cpId) => {
   cpSockets.set(cpId, ws);
   const cp = getCp(cpId);
   cp.connected = true;
+  ws.ip = clientIp(req);
+  audit("charger", "Connected", { machineId: cpId, ip: ws.ip, outcome: "ok" });
   changed();
   console.log(`${new Date().toLocaleTimeString()}  ⇢ ${cpId} connected from ${req.socket.remoteAddress}`);
 
@@ -340,6 +373,7 @@ ocppWss.on("connection", (ws, req, cpId) => {
     if (cpSockets.get(cpId) !== ws) return;
     cpSockets.delete(cpId);
     cp.connected = false;
+    audit("charger", "Disconnected", { machineId: cpId, ip: ws.ip });
     changed();
     console.log(`${new Date().toLocaleTimeString()}  ⇠ ${cpId} disconnected`);
   });
@@ -353,8 +387,12 @@ setInterval(() => {
   }
 }, 30000);
 
-const opsWss = new WebSocketServer({ noServer: true });
-opsWss.on("connection", (ws) => {
+// The console sends its session token as a second WebSocket sub-protocol, which keeps it out of URLs.
+const opsWss = new WebSocketServer({ noServer: true, handleProtocols: () => "mc-auth" });
+const socketToken = (req) => String(req.headers["sec-websocket-protocol"] || "").split(",").map((x) => x.trim())[1];
+opsWss.on("connection", (ws, req) => {
+  ws.token = socketToken(req);
+  if (!auth.sessionUser(ws.token, db.users)) return ws.close(4001, "Sign in first");
   ops.add(ws);
   ws.send(JSON.stringify({ type: "snapshot", state: snapshot() }));
   ws.send(JSON.stringify({ type: "log", frames: log }));
@@ -365,8 +403,8 @@ opsWss.on("connection", (ws) => {
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type,Authorization",
 };
 
 function reply(res, code, body) {
@@ -384,58 +422,190 @@ async function readJson(req) {
 }
 
 function validateTariff(t) {
-  const nums = [t?.energy, t?.idle, t?.idleGraceMin, t?.gstPct, t?.peak?.energy];
-  if (nums.some((n) => typeof n !== "number" || !Number.isFinite(n) || n < 0)) return "Rates must be numbers of 0 or more";
-  const hrs = [t.peak.fromHr, t.peak.toHr];
-  if (hrs.some((h) => !Number.isInteger(h) || h < 0 || h > 23)) return "Peak hours must be whole hours from 0 to 23";
+  const isRate = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const isHour = (h) => Number.isInteger(h) && h >= 0 && h <= 23;
+  if (![t?.energy, t?.idle, t?.idleGraceMin, t?.gstPct].every(isRate)) return "Rates must be numbers of 0 or more";
+  if (!Array.isArray(t.slots) || t.slots.length > 12) return "Send up to 12 time slots";
+  const used = new Set();
+  for (const s of t.slots) {
+    if (!isRate(s?.energy) || !isHour(s.fromHr) || !isHour(s.toHr) || s.fromHr === s.toHr) {
+      return "Each time slot needs a rate and two different hours from 0 to 23";
+    }
+    for (let h = 0; h < 24; h++) {
+      if (!inSlot(h, s)) continue;
+      if (used.has(h)) return "Time slots must not overlap";
+      used.add(h);
+    }
+  }
   return null;
+}
+
+// Behind a reverse proxy on the same machine, the real address is in X-Forwarded-For.
+function clientIp(req) {
+  const direct = req.socket.remoteAddress || "";
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",").pop().trim();
+  return isLoopback(direct) && forwarded ? forwarded : direct;
+}
+const isLoopback = (ip) => ip === "::1" || ip.startsWith("127.") || ip.startsWith("::ffff:127.");
+const publicUser = (u) => ({ username: u.username, role: u.role, defaultPassword: !!u.defaultPassword });
+const fail = (http, message) => Object.assign(new Error(message), { http });
+
+async function route(req, res, url, who) {
+  const at = `${req.method} ${url.pathname}`;
+  const { ip } = who;
+
+  // The only open endpoints: what the public website shows, and sign-in.
+  if (at === "GET /api/public") {
+    const { cps, tariff, currentRate } = snapshot();
+    return reply(res, 200, {
+      tariff, currentRate,
+      cps: cps.map((c) => ({ connected: c.connected, connectors: c.connectors.map((k) => ({ status: k.status })) })),
+    });
+  }
+  if (at === "GET /") return reply(res, 200, { ok: true });
+
+  if (at === "POST /api/login") {
+    const { username = "", password = "" } = await readJson(req);
+    const name = String(username).slice(0, 40);
+    const key = `${ip}|${name}`;
+    if (auth.locked(key)) throw fail(429, "Too many wrong passwords. Wait a minute.");
+    const user = db.users.find((u) => u.username === name);
+    if (!auth.checkPassword(user, password)) {
+      auth.failed(key);
+      audit("auth", "LoginFailed", { ...who, user: name, outcome: "denied" });
+      throw fail(401, "Wrong username or password");
+    }
+    // A default password only works on the machine that runs the backend.
+    if (user.defaultPassword && !isLoopback(ip) && process.env.ALLOW_DEFAULT_PASSWORD_REMOTE !== "1") {
+      audit("auth", "DefaultPasswordBlocked", { ...who, user: name, outcome: "denied" });
+      throw fail(403, "Change the default password on the server computer before signing in from another device");
+    }
+    auth.succeeded(key);
+    audit("auth", "Login", { ...who, user: name, role: user.role, outcome: "ok" });
+    return reply(res, 200, { token: auth.openSession(user.username), user: publicUser(user) });
+  }
+
+  const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
+  const user = auth.sessionUser(token, db.users);
+  if (!user) throw fail(401, "Sign in first");
+  Object.assign(who, { user: user.username, role: user.role });
+  const need = (...roles) => {
+    if (roles.includes(user.role)) return;
+    audit("auth", "AccessDenied", { ...who, outcome: "denied", details: { request: at } });
+    throw fail(403, `Your role (${user.role}) is not allowed to do this`);
+  };
+
+  if (at === "GET /api/state") return reply(res, 200, snapshot());
+  if (at === "GET /api/me") return reply(res, 200, publicUser(user));
+  if (at === "POST /api/logout") {
+    auth.closeSession(token);
+    audit("auth", "Logout", { ...who });
+    return reply(res, 200, {});
+  }
+
+  if (at === "POST /api/password") {
+    const { current, next } = await readJson(req);
+    if (!auth.checkPassword(user, current)) throw fail(400, "Current password is wrong");
+    if (typeof next !== "string" || next.length < auth.MIN_PASSWORD) throw fail(400, `Use at least ${auth.MIN_PASSWORD} characters`);
+    Object.assign(user, auth.makeUser(user.username, next, user.role));
+    auth.closeUserSessions(user.username, token);
+    writeDb();
+    audit("config", "PasswordChanged", { ...who });
+    return reply(res, 200, publicUser(user));
+  }
+
+  const cmd = url.pathname.match(/^\/api\/cp\/([^/]+)\/command$/);
+  if (req.method === "POST" && cmd) {
+    need("admin", "operator");
+    const machineId = decodeURIComponent(cmd[1]);
+    const { action, payload = {} } = await readJson(req);
+    if (!CS_ACTIONS.has(action)) throw fail(400, `Unknown command: ${action}`);
+    const details = payload.key === "AuthorizationKey" ? { ...payload, value: "***" } : payload;
+    const entry = { ...who, machineId, details };
+    try {
+      const result = await callCp(machineId, action, payload);
+      audit("operator", action, { ...entry, outcome: result?.status || "ok", result });
+      return reply(res, 200, { result });
+    } catch (e) {
+      audit("operator", action, { ...entry, outcome: "error", error: e.message });
+      return reply(res, e.http || 502, { error: e.message });
+    }
+  }
+
+  if (at === "PUT /api/tariff") {
+    need("admin");
+    const t = await readJson(req);
+    const err = validateTariff(t);
+    if (err) throw fail(400, err);
+    const before = db.tariff;
+    db.tariff = {
+      energy: t.energy, idle: t.idle, idleGraceMin: t.idleGraceMin, gstPct: t.gstPct,
+      slots: t.slots.map(({ fromHr, toHr, energy }) => ({ fromHr, toHr, energy })),
+    };
+    changed();
+    audit("config", "PriceChanged", { ...who, outcome: "ok", details: { before, after: db.tariff } });
+    return reply(res, 200, db.tariff);
+  }
+
+  if (at === "PUT /api/tags") {
+    need("admin");
+    const tags = await readJson(req);
+    if (!Array.isArray(tags) || tags.some((t) => typeof t?.tag !== "string" || !t.tag)) {
+      throw fail(400, "Send a list of tags, each with a tag ID");
+    }
+    const before = db.idTags;
+    db.idTags = tags.map((t) => ({ tag: t.tag, holder: t.holder || "", status: t.status || "Accepted", expiry: t.expiry || "—" }));
+    changed();
+    audit("config", "RfidTagsChanged", { ...who, details: { before, after: db.idTags } });
+    return reply(res, 200, db.idTags);
+  }
+
+  if (at === "GET /api/users") { need("admin"); return reply(res, 200, db.users.map(publicUser)); }
+  if (at === "POST /api/users") {
+    need("admin");
+    const { username, password, role } = await readJson(req);
+    if (!/^[a-z0-9._-]{3,40}$/.test(username || "")) throw fail(400, "Username: 3 to 40 of a-z, 0-9, dot, dash, underscore");
+    if (db.users.some((u) => u.username === username)) throw fail(400, "That username is taken");
+    if (!auth.ROLES.includes(role)) throw fail(400, "Choose a role");
+    if (typeof password !== "string" || password.length < auth.MIN_PASSWORD) throw fail(400, `Password needs at least ${auth.MIN_PASSWORD} characters`);
+    db.users.push(auth.makeUser(username, password, role));
+    writeDb();
+    audit("config", "UserAdded", { ...who, details: { username, role } });
+    return reply(res, 200, db.users.map(publicUser));
+  }
+  const one = url.pathname.match(/^\/api\/users\/([^/]+)$/);
+  if (req.method === "DELETE" && one) {
+    need("admin");
+    const username = decodeURIComponent(one[1]);
+    if (username === user.username) throw fail(400, "You can't remove your own account");
+    if (!db.users.some((u) => u.username === username)) throw fail(404, "No such user");
+    db.users = db.users.filter((u) => u.username !== username);
+    auth.closeUserSessions(username);
+    writeDb();
+    audit("config", "UserRemoved", { ...who, details: { username } });
+    return reply(res, 200, db.users.map(publicUser));
+  }
+
+  // audit = who did what; ocpp = every frame, for postmortems
+  if (at === "GET /api/logs/audit" || at === "GET /api/logs/ocpp") {
+    need("admin", "operator");
+    const q = Object.fromEntries(url.searchParams);
+    const limit = Math.min(Math.max(Number(q.limit) || 500, 1), 5000);
+    return reply(res, 200, { retentionMonths: RETENTION_MONTHS, entries: logs.read(url.pathname.split("/").pop(), { ...q, limit }) });
+  }
+
+  throw fail(404, "Not found");
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
+  const who = { ip: clientIp(req), app: String(req.headers["user-agent"] || "").slice(0, 200) };
   try {
     if (req.method === "OPTIONS") { res.writeHead(204, CORS); return res.end(); }
-
-    if (req.method === "GET" && url.pathname === "/api/state") return reply(res, 200, snapshot());
-
-    const cmd = url.pathname.match(/^\/api\/cp\/([^/]+)\/command$/);
-    if (req.method === "POST" && cmd) {
-      const cpId = decodeURIComponent(cmd[1]);
-      const { action, payload = {} } = await readJson(req);
-      if (!CS_ACTIONS.has(action)) return reply(res, 400, { error: `Unknown command: ${action}` });
-      try {
-        return reply(res, 200, { result: await callCp(cpId, action, payload) });
-      } catch (e) {
-        return reply(res, e.http || 502, { error: e.message });
-      }
-    }
-
-    if (req.method === "PUT" && url.pathname === "/api/tariff") {
-      const t = await readJson(req);
-      const err = validateTariff(t);
-      if (err) return reply(res, 400, { error: err });
-      db.tariff = { energy: t.energy, idle: t.idle, idleGraceMin: t.idleGraceMin, gstPct: t.gstPct, peak: { ...t.peak } };
-      changed();
-      return reply(res, 200, db.tariff);
-    }
-
-    if (req.method === "PUT" && url.pathname === "/api/tags") {
-      const tags = await readJson(req);
-      if (!Array.isArray(tags) || tags.some((t) => typeof t?.tag !== "string" || !t.tag)) {
-        return reply(res, 400, { error: "Send a list of tags, each with a tag ID" });
-      }
-      db.idTags = tags.map((t) => ({ tag: t.tag, holder: t.holder || "", status: t.status || "Accepted", expiry: t.expiry || "—" }));
-      changed();
-      return reply(res, 200, db.idTags);
-    }
-
-    if (req.method === "GET" && url.pathname === "/") {
-      return reply(res, 200, { ok: true, chargers: [...cpSockets.keys()], consoles: ops.size });
-    }
-
-    reply(res, 404, { error: "Not found" });
+    await route(req, res, url, who);
   } catch (e) {
-    reply(res, 400, { error: e.message });
+    if (!e.http) audit("system", "Error", { ...who, outcome: "error", details: { path: url.pathname, message: e.message } });
+    reply(res, e.http || 400, { error: e.message });
   }
 });
 
@@ -453,13 +623,18 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 server.listen(PORT, () => {
+  audit("system", "ServerStarted", { details: { port: PORT } });
+  if (db.users.some((u) => u.defaultPassword)) console.log("  ⚠ admin still uses the default password: change it under Settings");
   console.log(`CSMS backend on port ${PORT}`);
   console.log(`  chargers → ws://localhost:${PORT}/ocpp/<chargePointId>`);
   console.log(`  console  → ws://localhost:${PORT}/ops  and  http://localhost:${PORT}/api`);
   console.log(`  data     → ${DB_FILE}`);
 });
 
+process.on("uncaughtExceptionMonitor", (e) => audit("system", "Crash", { outcome: "error", details: { message: e.message, stack: e.stack } }));
+
 function shutdown() {
+  audit("system", "ServerStopped");
   clearTimeout(saveTimer);
   writeDb();
   process.exit(0);

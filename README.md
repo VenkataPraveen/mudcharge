@@ -38,8 +38,15 @@ On Windows PowerShell, if `npm` is blocked by the execution policy, use `npm.cmd
 
 Session data and RFID tags are saved to `backend/data/db.json`, which is excluded from git.
 
+## Console sign-in, roles and logs
+
+- First sign-in: `admin` / `admin`. Change it under Settings. While it is unchanged, it only works from the computer running the backend (override: `ALLOW_DEFAULT_PASSWORD_REMOTE=1`).
+- Roles: **admin** (prices, users, RFID tags, commands), **operator** (charger commands, logs), **viewer** (read only).
+- Logs are in `backend/data/logs/`, one file per day, deleted after 6 months: `audit-*.jsonl` (who did what, machine ID, IP and browser) and `ocpp-*.jsonl` (every charger message).
+- Users are stored in `backend/data/db.json` with hashed passwords. Sessions last 8 hours and end when the backend restarts.
+
 ## Not production-ready yet
 
-- No login on the operator console or the API: anyone who can reach port 9000 can control the chargers. Do not expose it publicly, and remove the public "Operator console" link before launch.
-- No charger authentication or TLS. Use `wss://` behind nginx and OCPP Security Profile 1 or 2.
+- No TLS: passwords and session tokens travel unencrypted over `http://`. Put the backend behind nginx with HTTPS before using it over a network.
+- No charger authentication. Anyone who can reach port 9000 can pose as a charger. Use `wss://` and OCPP Security Profile 1 or 2.
 - No payments (UPI), idle-fee billing or GST invoices yet.
