@@ -19,11 +19,31 @@ const SITE = {
   mapsUrl: "https://www.google.com/maps/search/?api=1&query=Yelamanchili+NH16", // replace with the exact pin
   hours: "[Open 24 hours]",
   hoursShort: "[24 h]", // short form for the highlights row
+  locationLine: "500 m off NH-16 · 2 km from Yelamanchili town centre",
   distances: [
+    { from: "NH-16", value: "500 m" },
+    { from: "Yelamanchili town centre", value: "2 km" },
     { from: "Visakhapatnam", value: "[00 km]" },
-    { from: "Anakapalli", value: "[00 km]" },
-    { from: "Tuni", value: "[00 km]" },
   ],
+  // Pictures live in frontend/public/images. They are concept images: replace with real photos once built.
+  images: {
+    entrance: "/images/entrance.jpg",
+    mudpark: "/images/mud-park.jpg",
+    food: "/images/food-park.jpg",
+    wash: "/images/wash-area.jpg",
+    kids: "/images/kids-play.jpg",
+    trail: "/images/trail-running.jpg",
+    temple: "/images/shiva-temple.jpg",
+  },
+  // SAMPLE prices for the mud park: confirm before launch.
+  mudPrices: [
+    { item: "Entry, adult", price: 199, note: "Includes the food park and trails" },
+    { item: "Entry, child (3–12)", price: 99, note: "Under 3 free" },
+    { item: "Mud obstacle course", price: 399, note: "Per person, safety briefing included" },
+    { item: "Kids’ mud play", price: 149, note: "Ages 3–12, with a parent nearby" },
+    { item: "Wash and dry pass", price: 149, note: "Free with the mud obstacle course" },
+  ],
+  chargeDiscount: "20% off entry when you charge with us",
   chargers: { count: 2, kw: 60, connectors: 4, plug: "CCS2" },
   bayNames: ["A1", "A2", "B1", "B2"],
   // Shown only when the backend can't be reached. Keep in step with the CSMS Pricing screen.
@@ -32,11 +52,23 @@ const SITE = {
   apiBase: "http://localhost:9000/api", // the CSMS backend; on the server this becomes https://<your-domain>/api
 };
 
-const ACTIVITIES = [
-  { title: "Mud track", text: "Off-road loops for 4×4s and dirt bikes, graded for first-timers and regulars.", tag: "[Status]", art: "track" },
-  { title: "Mountain biking", text: "Marked trails through the hills behind the site, with bikes to hire.", tag: "[Status]", art: "hills" },
-  { title: "Zipline", text: "A line over the valley, with harnesses and a trained crew on every run.", tag: "[Status]", art: "sky" },
-  { title: "Trail running", text: "Measured routes from a short loop to a long climb, starting at the food park.", tag: "[Status]", art: "dusk" },
+const MUD_ZONES = [
+  ["Rope climbs", "Haul yourself up the red-earth slopes, one grip at a time."],
+  ["Splash pits", "Wade and run through muddy water for the big moment."],
+  ["Log hurdles", "Step, balance and duck your way along the course."],
+  ["Shaded hut", "A place for the rest of the group to sit and cheer."],
+];
+
+const WASH_FEATURES = [
+  ["Mud-rinse station", "Hose down feet, shoes and gear before you go in."],
+  ["Private hot showers", "Individual rain-shower cubicles, cleaned after every use."],
+  ["Changing rooms and lockers", "Lockable storage for your phone, keys and clean clothes."],
+  ["Fresh towels and dryers", "Towels handed out at the door, hair dryers to finish."],
+];
+
+const FACILITIES = [
+  { key: "kids", title: "Kids’ play area", text: "Sand and mud play, a water channel, a slide and splash pools, within sight of shaded seating." },
+  { key: "trail", title: "Trail running", text: "Measured routes from a short loop to a long climb through the hills, starting at the food park." },
 ];
 
 const FONT_HREF = "https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap";
@@ -115,6 +147,10 @@ function Btn({ href, children, kind = "primary", external }) {
   );
 }
 
+function Photo({ src, alt, className = "" }) {
+  return <img className={`photo ${className}`} src={src} alt={alt} loading="lazy" />;
+}
+
 function LivePanel({ live }) {
   const t = live.tariff || SITE.fallbackTariff;
   const online = live.status === "live" && live.bays && live.bays.length > 0;
@@ -168,7 +204,8 @@ export default function MudChargeSite() {
 
   const nav = [
     ["#charging", "Charging"],
-    ["#adventure", "Adventure"],
+    ["#mudpark", "Mud park"],
+    ["#facilities", "Facilities"],
     ["#pricing", "Pricing"],
     ["#visit", "Visit"],
   ];
@@ -197,13 +234,17 @@ export default function MudChargeSite() {
             <span className="kicker"><span className="kicker-dot" />EV fast charging on NH-16</span>
             <h1>Charge up.<br /><span className="mud">Get muddy.</span></h1>
             <p className="hero-sub">
-              {SITE.chargers.kw} kW DC charging between Vizag and Chennai, with a food park and outdoor
-              adventures to fill the time while your car charges.
+              {SITE.chargers.kw} kW DC charging just off NH-16, with a mud park, a food park and a proper
+              place to wash up, all while your car charges.
             </p>
             <div className="cta-row">
               <Btn href={SITE.mapsUrl} external>Get directions</Btn>
               <Btn href="#pricing" kind="secondary">See pricing</Btn>
             </div>
+            <figure className="hero-photo">
+              <img src={SITE.images.entrance} alt="Concept view of the entrance: two EV chargers, the mud park gate and a small Shiva temple" />
+              <figcaption>Artist’s impression</figcaption>
+            </figure>
             <LivePanel live={live} />
           </div>
         </section>
@@ -252,44 +293,80 @@ export default function MudChargeSite() {
           </div>
         </section>
 
-        {/* ADVENTURE */}
-        <section className="sec" id="adventure">
+        {/* MUD PARK */}
+        <section className="sec" id="mudpark">
+          <div className="wrap">
+            <div className="sec-head">
+              <p className="eyebrow">Mud park</p>
+              <h2>Get properly muddy.</h2>
+              <p className="sec-sub">An on-foot obstacle course in the red earth, beside the chargers. Run it, climb it, splash through it, then wash it all off.</p>
+            </div>
+            <figure className="feature">
+              <Photo src={SITE.images.mudpark} alt="Adults running a mud obstacle course with rope climbs, splash pits and log hurdles" />
+            </figure>
+            <div className="zones">
+              {MUD_ZONES.map(([h, p]) => (
+                <div key={h} className="zone"><h3>{h}</h3><p>{p}</p></div>
+              ))}
+            </div>
+            <div className="wash">
+              <div className="wash-photo">
+                <Photo src={SITE.images.wash} alt="Wash pavilion with a rinse station, private showers, towels and benches" />
+              </div>
+              <div className="wash-body">
+                <span className="tag">Wash area</span>
+                <h3 className="wash-title">From mud to clean in twenty minutes.</h3>
+                <p className="wash-sub">A high-end wash pavilion next to the course, so you leave as clean as you arrived.</p>
+                <ul className="checks">
+                  {WASH_FEATURES.map(([h, p]) => (
+                    <li key={h}><span className="check" aria-hidden="true" /><div><b>{h}</b><span>{p}</span></div></li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* FACILITIES */}
+        <section className="sec sec-gray" id="facilities">
           <div className="wrap">
             <div className="sec-head">
               <p className="eyebrow">While you charge</p>
-              <h2>A stop worth making.</h2>
-              <p className="sec-sub">A food park, trails and tracks, right next to the chargers. Stay twenty minutes or the whole day.</p>
+              <h2>Something for everyone.</h2>
+              <p className="sec-sub">Good food, a place for the kids and trails for the restless. Stay twenty minutes or the whole day.</p>
             </div>
             <div className="tiles">
               <article className="tile tile-wide">
-                <div className="tile-art art-food" aria-hidden="true" />
+                <Photo src={SITE.images.food} alt="Open-air food park with timber kiosks and shaded seating" className="tile-art" />
                 <div className="tile-body">
-                  <span className="tag">[Status]</span>
                   <h3>Food park</h3>
-                  <p>Andhra meals, snacks and coffee, a short walk from every bay.</p>
+                  <p>Andhra meals, snacks and coffee from a row of food kiosks, with shaded seating a short walk from every bay.</p>
                 </div>
               </article>
-              {ACTIVITIES.map((a) => (
-                <article key={a.title} className="tile">
-                  <div className={"tile-art art-" + a.art} aria-hidden="true" />
-                  <div className="tile-body">
-                    <span className="tag">{a.tag}</span>
-                    <h3>{a.title}</h3>
-                    <p>{a.text}</p>
-                  </div>
+              {FACILITIES.map((f) => (
+                <article key={f.key} className="tile">
+                  <Photo src={SITE.images[f.key]} alt={f.title} className="tile-art" />
+                  <div className="tile-body"><h3>{f.title}</h3><p>{f.text}</p></div>
                 </article>
               ))}
+            </div>
+            <div className="temple">
+              <div className="temple-photo"><Photo src={SITE.images.temple} alt="Small Shiva temple with Nandi at the entrance" /></div>
+              <div>
+                <h3>A small Shiva temple at the entrance</h3>
+                <p>A quiet shrine to stop at on the way in, for a moment of prayer before the road ahead.</p>
+              </div>
             </div>
           </div>
         </section>
 
         {/* PRICING */}
-        <section className="sec sec-gray" id="pricing">
+        <section className="sec" id="pricing">
           <div className="wrap">
             <div className="sec-head">
               <p className="eyebrow">Pricing</p>
-              <h2>One simple price.</h2>
-              <p className="sec-sub">No membership, no session fee. You pay for the energy your car takes.</p>
+              <h2>Simple, honest prices.</h2>
+              <p className="sec-sub">No membership and no session fee for charging. You pay for the energy your car takes.</p>
             </div>
             <div className="prices">
               <div className="price price-hero">
@@ -308,7 +385,25 @@ export default function MudChargeSite() {
                 <span className="price-n">For 35 kWh, about 200 km for a mid-size EV.</span>
               </div>
             </div>
-            {live.status === "live" && <p className="fine">Prices shown live from our charging system.</p>}
+            {live.status === "live" && <p className="fine">Charging prices shown live from our charging system.</p>}
+            <div className="mudprice">
+              <div className="mudprice-head">
+                <div>
+                  <span className="price-l">Mud park</span>
+                  <h3 className="mudprice-title">Entry and activities</h3>
+                </div>
+                <span className="chip chip-volt">{SITE.chargeDiscount}</span>
+              </div>
+              <div className="mudprice-rows">
+                {SITE.mudPrices.map((r) => (
+                  <div key={r.item} className="mudprice-row">
+                    <div><b>{r.item}</b><span>{r.note}</span></div>
+                    <span className="mudprice-v">₹{r.price}</span>
+                  </div>
+                ))}
+              </div>
+              <p className="fine fine-left">Sample prices, subject to change. GST included.</p>
+            </div>
           </div>
         </section>
 
@@ -317,8 +412,8 @@ export default function MudChargeSite() {
           <div className="wrap visit">
             <div>
               <p className="eyebrow">Visit</p>
-              <h2>Right on the highway.</h2>
-              <p className="sec-sub sec-sub-left">{SITE.address}</p>
+              <h2>Just off the highway.</h2>
+              <p className="sec-sub sec-sub-left"><b className="loc-line">{SITE.locationLine}</b><br />{SITE.address}</p>
               <div className="cta-row cta-left">
                 <Btn href={SITE.mapsUrl} external>Open in Maps</Btn>
                 <Btn href={`tel:${SITE.phone.replace(/[^\d+]/g, "")}`} kind="secondary">Call us</Btn>
@@ -502,18 +597,51 @@ const CSS = `
 .tile-body { padding: 28px 30px 34px; display: flex; flex-direction: column; justify-content: center; }
 .tile-body p { color: var(--ink-2); margin: 10px 0 0; }
 .tag { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--mud); background: #F1E8E0; padding: 4px 10px; border-radius: 980px; margin-bottom: 14px; }
-.art-food { background: radial-gradient(60% 80% at 28% 35%, rgba(240,178,120,.65), transparent 70%),
-  radial-gradient(45% 55% at 80% 78%, rgba(198,244,50,.22), transparent 70%), linear-gradient(140deg, #9A6A45, #4E3321); }
-.art-track { background: radial-gradient(120% 80% at 50% 120%, #5A3B24 0 40%, transparent 41%), repeating-linear-gradient(-18deg, #8B5E3C 0 26px, #7A5133 26px 52px); }
-.art-hills { background: radial-gradient(130% 90% at 65% 135%, #1F7A43 0 52%, transparent 53%),
-  radial-gradient(90% 75% at 10% 125%, #2E9354 0 45%, transparent 46%), linear-gradient(#E3EFE3, #F5F8F0); }
-.art-sky { background: linear-gradient(168deg, transparent 49%, #2B2018 49.4% 50.2%, transparent 50.6%), linear-gradient(#C8DFEA, #F2F6F7); }
-.art-dusk { background: radial-gradient(120% 70% at 50% 120%, #2B2018 0 45%, transparent 46%),
-  radial-gradient(80% 60% at 75% 20%, rgba(198,244,50,.28), transparent 70%), linear-gradient(170deg, #6B4A33, #3A2A1F); }
+/* pictures */
+.photo { display: block; width: 100%; height: 100%; object-fit: cover; }
+.hero-photo { margin: 56px 0 0; width: 100%; }
+.hero-photo img { display: block; width: 100%; height: auto; border-radius: 32px; }
+.hero-photo figcaption { font-size: 12px; color: var(--ink-3); margin-top: 8px; text-align: right; }
+.feature { margin: 0; border-radius: 32px; overflow: hidden; aspect-ratio: 16 / 9; }
+.zones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; margin-top: 40px; }
+.zone { border-top: 1px solid var(--line); padding-top: 20px; }
+.zone h3 { font-size: 19px; }
+.zone p { color: var(--ink-2); margin: 8px 0 0; font-size: 16px; }
+.wash { display: grid; grid-template-columns: 1.1fr 1fr; margin-top: 96px; background: var(--gray); border-radius: 32px; overflow: hidden; }
+.wash-photo { position: relative; min-height: 460px; }
+.wash-photo .photo { position: absolute; inset: 0; object-position: 15% center; }
+.wash-body { padding: 48px 48px 52px; display: flex; flex-direction: column; justify-content: center; }
+.wash-title { font-size: clamp(28px, 3vw, 36px); line-height: 1.12; letter-spacing: -0.035em; }
+.wash-sub { color: var(--ink-2); margin: 12px 0 28px; }
+.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 18px; }
+.checks li { display: flex; gap: 14px; align-items: flex-start; }
+.checks b { display: block; font-weight: 600; font-size: 16px; }
+.checks span { color: var(--ink-2); font-size: 15px; }
+.check { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--green); position: relative; margin-top: 1px; }
+.check::after { content: ""; position: absolute; left: 8px; top: 5px; width: 6px; height: 11px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.sec-gray .tile { background: #fff; }
+.tile .tile-art { height: 260px; }
+.tile-wide .tile-art { height: 100%; min-height: 340px; }
+.temple { display: grid; grid-template-columns: 260px 1fr; gap: 28px; align-items: center; margin-top: 20px; background: #fff; border-radius: 28px; padding: 18px; }
+.temple-photo { height: 180px; border-radius: 18px; overflow: hidden; }
+.temple p { color: var(--ink-2); margin: 8px 0 0; }
+
+/* mud park prices */
+.mudprice { margin-top: 20px; background: var(--gray); border-radius: 28px; padding: 34px; }
+.mudprice-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.mudprice-title { font-size: 28px; letter-spacing: -0.03em; margin-top: 6px; }
+.chip-volt { background: #EEF9C9; color: #3E5200; font-size: 14px; padding: 7px 14px; }
+.mudprice-rows { display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; }
+.mudprice-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px 0; border-top: 1px solid var(--line); }
+.mudprice-row b { display: block; font-weight: 600; }
+.mudprice-row div span { font-size: 14px; color: var(--ink-2); }
+.mudprice-v { font-size: 24px; font-weight: 600; letter-spacing: -0.03em; white-space: nowrap; }
+.fine-left { text-align: left; margin-top: 16px; }
+.loc-line { color: var(--ink); font-weight: 600; }
 
 /* pricing */
 .prices { display: grid; grid-template-columns: 1.35fr 1fr 1fr; gap: 20px; }
-.price { background: #fff; border-radius: 28px; padding: 34px; display: flex; flex-direction: column; gap: 14px; }
+.price { background: var(--gray); border-radius: 28px; padding: 34px; display: flex; flex-direction: column; gap: 14px; }
 .price-hero { background: var(--deep); }
 .price-l { font-size: 15px; font-weight: 600; color: var(--ink-2); }
 .price-hero .price-l { color: var(--volt); }
@@ -544,7 +672,9 @@ const CSS = `
   .panel { grid-template-columns: 1fr; gap: 24px; padding: 28px; }
   .panel-stats { justify-content: start; }
   .hl-grid { grid-template-columns: repeat(2, 1fr); }
-  .steps, .prices { grid-template-columns: 1fr; }
+  .steps, .prices, .wash, .mudprice-rows { grid-template-columns: 1fr; }
+  .zones { grid-template-columns: repeat(2, 1fr); }
+  .wash-photo { min-height: 300px; }
   .visit { grid-template-columns: 1fr; gap: 40px; }
   .sec { padding: 88px 0; }
 }
@@ -559,7 +689,12 @@ const CSS = `
   .bays { grid-template-columns: repeat(2, 1fr); }
   .tiles { grid-template-columns: 1fr; }
   .tile-wide { grid-column: auto; grid-template-columns: 1fr; }
-  .tile-wide .tile-art { min-height: 220px; }
+  .tile-wide .tile-art { min-height: 240px; }
+  .zones { grid-template-columns: 1fr; gap: 20px; }
+  .feature { aspect-ratio: 4 / 3; border-radius: 24px; }
+  .hero-photo img { border-radius: 20px; }
+  .wash-body { padding: 32px 26px 36px; }
+  .temple { grid-template-columns: 1fr; }
   .panel-big { font-size: 48px; }
   .price-v { font-size: 64px; }
   .cta-row .btn { flex: 1 1 auto; }
